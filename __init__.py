@@ -40,7 +40,7 @@ def register(ctx) -> None:
         if referral_note:
             parts.append(f"Coordinator note: {referral_note[:400]}")
         with scoped_session_key(ask.session_key):
-            result = ctx.present_approval(ask.request_id, ask.route, annotation=" · ".join(parts),
+            result = ctx.present_approval(ask.request_id, ask.route, annotation="\n\n".join(parts),
                                           fallback_text=text)
         status = str(result.get("status") or "failed")
         detail = str(result.get("detail") or result.get("error") or "")
