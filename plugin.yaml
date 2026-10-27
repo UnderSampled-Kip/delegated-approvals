@@ -1,0 +1,16 @@
+name: delegation-approval-review
+label: Delegation Approval Review
+kind: standalone
+version: 0.1.0
+author: Kip (local development plugin; see README.md)
+description: >
+  Keeps a background delegate_task child's permission asks answerable after the parent turn returns, and lets the
+  operator choose who answers them: the human (default) or the coordinating agent, which may approve once, deny, or
+  refer the ask to the human. The coordinator never reviews its own asks. No effect on foreground delegation or on any
+  other approval prompt. Needs a core with the background_delegation_start/_end hooks and the approval route.
+requires_hermes: ">=0.22.3"
+provides_tools:
+  - delegation_review
+provides_hooks:
+  - background_delegation_start
+  - background_delegation_end
