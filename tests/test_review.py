@@ -39,9 +39,9 @@ class Rig:
         self.wakes.append((session_key, text))
         return self.inject_ok
 
-    def _present(self, text, session_key):
+    def _present(self, text, ask, note):
         if self.present_ok:
-            self.cards.append((session_key, text))
+            self.cards.append((ask.session_key, text))
         return self.present_ok, "" if self.present_ok else "chat refused it"
 
     def wait(self, predicate, timeout=8.0):

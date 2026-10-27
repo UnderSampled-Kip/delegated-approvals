@@ -8,12 +8,13 @@ ordinary approval broker (``tools.approval``); nothing here queues, polls or tim
 
 Policy (``mode``):
 
-``human`` (default) - the host posts a request card to the originating chat (``ctx.post_message``, bound to the
-session the unit was dispatched from) and only the human answers, with ``/bg-approve <id>`` / ``/bg-deny <id>``. No
-model is involved; if the card cannot be delivered the child is denied at once.
+``human`` (default) - the host presents the pending request in the originating chat (``ctx.present_approval``, bound
+to the session the unit was dispatched from: the native approve-once/deny card where the surface has one, else a text
+card) and only the human answers, by that card or ``/bg-approve <id>`` / ``/bg-deny <id>``. No model is involved; if
+the card cannot be delivered the child is denied at once.
 
 ``coordinator`` - the originating session's model is woken with the request and may ``approve`` (this one operation),
-``deny``, or ``refer`` it. ``refer`` posts the same card to the human, and fails (reported, nothing granted) if that
+``deny``, or ``refer`` it. ``refer`` presents the same request to the human, and fails (reported, nothing granted) if that
 cannot be delivered. The human can always answer exactly the same request.
 
 Who may use the tool is decided from what the host binds, never from tool arguments: the session key bound for the
@@ -44,7 +45,7 @@ CARD_COMMAND_CHARS = 2400
 FIELD_CHARS = 400
 VIEW_COMMAND_CHARS = 200
 
-Present = Callable[[str, str], "tuple[bool, str]"]  # (text, session_key) -> (delivered, error)
+Present = Callable[[str, "_Ask", str], "tuple[bool, str]"]  # (fallback text, host-owned ask, coordinator note) -> result
 
 
 @dataclass
@@ -168,7 +169,7 @@ class Reviewer:
         one: if it never runs, the ask waits out the approval timeout and is denied)."""
         try:
             if ask.mode == "human":
-                return self._present(self._card(ask), ask.session_key)
+                return self._present(self._card(ask), ask, "")
             if self._inject(self._ask_notice(ask), session_key=ask.session_key):
                 return True, ""
             return False, "could not wake the originating session (is allow_gateway_injection enabled?)"
@@ -294,7 +295,7 @@ class Reviewer:
     def _refer(self, ask: _Ask, note: str) -> str:
         """Put the request in front of the human. Only a delivered card counts as a referral; nothing is granted either way."""
         try:
-            delivered, error = self._present(self._card(ask, referral_note=note), ask.session_key)
+            delivered, error = self._present(self._card(ask, referral_note=note), ask, note)
         except Exception as exc:  # health: allow BLE001 -- the host boundary: report it, never raise into the model loop
             logger.warning("delegation-approval-review: referral failed for %s", ask.request_id, exc_info=True)
             delivered, error = False, f"{type(exc).__name__}: {exc}"

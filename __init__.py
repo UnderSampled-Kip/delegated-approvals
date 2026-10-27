@@ -29,14 +29,23 @@ def register(ctx) -> None:
                        "(see README.md); the plugin does nothing.")
         return
 
-    def present(text: str, session_key: str) -> tuple[bool, str]:
-        """Post *text* to the chat the unit was dispatched from. The session is the one captured when the unit was
-        dispatched (not whatever the calling thread happens to carry), and the host refuses anything it cannot route."""
+    def present(text: str, ask, referral_note: str) -> tuple[bool, str]:
+        """Present the exact pending ask to the unit's originating conversation through the host."""
         from gateway.session_context import scoped_session_key
-        with scoped_session_key(session_key):
-            handle = ctx.post_message(text)
-        detail = str(handle.result.get("detail") or "")
-        return handle.ok, f"{handle.error}{': ' + detail if detail else ''}" if not handle.ok else ""
+        parts = []
+        if ask.goal:
+            parts.append(f"Task: {ask.goal[:400]}")
+        if ask.description:
+            parts.append(f"Reason: {ask.description[:400]}")
+        if referral_note:
+            parts.append(f"Coordinator note: {referral_note[:400]}")
+        with scoped_session_key(ask.session_key):
+            result = ctx.present_approval(ask.request_id, ask.route, annotation=" · ".join(parts),
+                                          fallback_text=text)
+        status = str(result.get("status") or "failed")
+        detail = str(result.get("detail") or result.get("error") or "")
+        delivered = bool(result.get("ok")) and status in {"sent", "ambiguous", "fallback"}
+        return delivered, f"{status}{': ' + detail if detail else ''}" if not delivered else ""
 
     reviewer = Reviewer(get_mode=lambda: ctx.get_config("mode", "human"), inject=ctx.inject_message, present=present)
     ctx.on_unload(reviewer.shutdown)

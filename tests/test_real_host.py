@@ -67,21 +67,48 @@ class CapturingAdapter(BasePlatformAdapter):
 
 
 class Host:
-    def __init__(self, tmp_path, monkeypatch, mode):
+    def __init__(self, tmp_path, monkeypatch, mode, *, matrix=False):
         home = Path(os.environ["HERMES_HOME"])
         (home / "plugins").mkdir(parents=True)
         shutil.copytree(ROOT, home / "plugins" / PLUGIN, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (home / "config.yaml").write_text(
             f"plugins:\n  enabled: [{PLUGIN}]\n  entries:\n    {PLUGIN}:\n      allow_gateway_injection: true\n"
             f"      settings:\n        mode: {mode}\n")
-        self.adapter = CapturingAdapter()
+        if matrix:
+            from plugins.platforms.matrix import adapter as matrix_adapter
+            # Ignore any host-profile secret overlay so this isolated adapter uses its explicit synthetic config.
+            monkeypatch.setattr(matrix_adapter, "_extra_or_secret",
+                                lambda extra, key, _env, default="", **_kw: (extra or {}).get(key, default))
+            self.adapter = matrix_adapter.MatrixAdapter(PlatformConfig(
+                enabled=True, token="t", extra={"homeserver": "https://hs.invalid", "user_id": "@bot:hs",
+                                                 "allowed_users": "@operator:hs"}))
+            self.adapter._client = object()  # connected-client sentinel; outbound methods below are the only fakes
+            self.sent, self.seeded = [], []
+
+            async def send(chat_id, content, reply_to=None, metadata=None):
+                self.sent.append((chat_id, content, metadata))
+                return SendResult(success=True, message_id=f"$approval-{len(self.sent)}")
+
+            async def send_reaction(chat_id, message_id, emoji):
+                self.seeded.append((chat_id, message_id, emoji))
+                return f"$seed-{len(self.seeded)}"
+
+            # Fake only Matrix's outbound client boundaries. The real MatrixAdapter prompt
+            # construction, registry, authorization, sender check, expiry, and settlement run.
+            self.adapter.send = send
+            self.adapter._send_reaction = send_reaction
+        else:
+            self.adapter = CapturingAdapter()
         store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
-        self.source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="42", user_name="u")
+        platform = Platform.MATRIX if matrix else Platform.TELEGRAM
+        chat_id = "!room:hs" if matrix else "42"
+        self.source = SessionSource(platform=platform, chat_id=chat_id, chat_type="dm",
+                                   user_id="@operator:hs" if matrix else "42", user_name="u")
         entry = store.get_or_create_session(self.source)
         self.key, self.session_id = entry.session_key, entry.session_id
         self.runner = object.__new__(GatewayRunner)
         self.runner.session_store = store
-        self.runner.adapters = {Platform.TELEGRAM: self.adapter}
+        self.runner.adapters = {platform: self.adapter}
         self.runner._profile_adapters = {}
         self.runner._running = True
         self.runner._is_user_authorized = MagicMock(return_value=True)
@@ -100,7 +127,8 @@ class Host:
         assert PLUGIN in self.mgr._plugins and self.mgr._plugins[PLUGIN].enabled, self.mgr._plugins
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
         monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 30)
-        self.tokens = set_session_vars(platform="telegram", chat_id="42", session_key=self.key, session_id=self.session_id)
+        self.tokens = set_session_vars(platform=platform.value, chat_id=chat_id,
+                                       session_key=self.key, session_id=self.session_id)
         self.key_token = approval_context.set_current_session_key(self.key)
 
     def close(self):
@@ -183,8 +211,8 @@ def _clean(monkeypatch):
 def make_host(tmp_path, monkeypatch):
     hosts = []
 
-    def make(mode="human"):
-        host = Host(tmp_path, monkeypatch, mode)
+    def make(mode="human", *, matrix=False):
+        host = Host(tmp_path, monkeypatch, mode, matrix=matrix)
         hosts.append(host)
         return host
     yield make
@@ -341,6 +369,85 @@ def test_human_mode_presents_the_request_to_the_origin_chat_without_any_model_tu
     assert "Allowed once" in host.command("bg-approve", ask["request_id"])
     assert host.wait(lambda: unit["choices"]) and unit["choices"] == ["once"]
     assert len(host.adapter.sent) == 1
+
+
+def test_human_matrix_presentation_uses_native_pending_request_card_and_exact_once_reaction(make_host):
+    host = make_host("human", matrix=True)
+    unit = host.launch(command="python3 fetch.py --url https://example.org", description="needs network")
+    ask = host.pending(unit["route"])[0]
+    assert host.wait(lambda: host.adapter._approval_prompts_by_event)
+    event_id, prompt = next(iter(host.adapter._approval_prompts_by_event.items()))
+    assert prompt.request_id == ask["request_id"]
+    assert prompt.session_key == unit["route"]
+    assert (prompt.chat_id, prompt.requester_user_id) == ("!room:hs", "@operator:hs")
+    assert [emoji for _room, _event, emoji in host.seeded] == ["✅", "❌"]
+    assert event_id in host.adapter._approval_prompts_by_event
+    assert "python3 fetch.py --url https://example.org" in host.sent[0][1]
+    assert "needs network" in host.sent[0][1]
+    assert "approve once" in host.sent[0][1] and "deny" in host.sent[0][1]
+    assert "approve for session" not in host.sent[0][1]
+    assert "!approve" not in host.sent[0][1], "typed !approve answers the parent's own queue, not this route"
+    assert host.key not in approval._gateway_notify_cbs, "no parent turn is live: only the unit's route can be asked"
+    assert unit["choices"] == [], "presentation alone must not grant the pending operation"
+
+    assert host.adapter._is_authorized_user("@operator:hs", "!room:hs")
+
+    async def react(sender, target, emoji):
+        return await host.adapter._handle_approval_reaction("!room:hs", target, emoji, sender)
+
+    # The bot's own seeded approve reaction, another user, a stale event and an invalid key
+    # are all non-decisions. The real adapter validation/settlement runs; only outbound calls are faked.
+    asyncio.run_coroutine_threadsafe(react("@bot:hs", event_id, "✅"), host.loop).result(5)
+    asyncio.run_coroutine_threadsafe(react("@intruder:hs", event_id, "✅"), host.loop).result(5)
+    asyncio.run_coroutine_threadsafe(react("@operator:hs", "$stale-event", "✅"), host.loop).result(5)
+    asyncio.run_coroutine_threadsafe(react("@operator:hs", event_id, "🌀"), host.loop).result(5)
+    assert unit["choices"] == []
+    assert host.pending(unit["route"])[0]["request_id"] == ask["request_id"]
+
+    asyncio.run_coroutine_threadsafe(react("@operator:hs", event_id, "✅"), host.loop).result(5)
+    assert host.wait(lambda: unit["choices"])
+    assert unit["choices"] == ["once"]
+    assert host.adapter._approval_prompts_by_event == {}
+
+    async def cancel_reaction_redactions():
+        tasks = list(host.adapter._reaction_redaction_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+    asyncio.run_coroutine_threadsafe(cancel_reaction_redactions(), host.loop).result(5)
+
+
+def test_a_failed_native_matrix_card_fails_the_child_closed_without_a_text_card(make_host):
+    host = make_host("human", matrix=True)
+
+    async def refused(chat_id, content, reply_to=None, metadata=None):
+        host.sent.append((chat_id, content, metadata))
+        return SendResult(success=False, error="M_FORBIDDEN")
+    host.adapter.send = refused
+    unit = host.launch(command="python3 fetch.py")
+    assert host.wait(lambda: unit["choices"]), "the child must be released, not left waiting out the timeout"
+    assert unit["choices"] == ["unavailable"]
+    assert len(host.sent) == 1 and "/bg-approve" not in host.sent[0][1], "no typed-text fallback on a native surface"
+    assert host.adapter._approval_prompts_by_event == {} and host.seeded == []
+
+
+def test_coordinator_refer_uses_native_matrix_card_without_granting(make_host):
+    host = make_host("coordinator", matrix=True)
+    unit = host.launch(command="rm -rf /tmp/scratch")
+    ask = host.pending(unit["route"])[0]
+    assert host.wait(lambda: host.wakes)
+    request_id, generation = host.ask_ids(host.wakes[0]["content"])
+    result = host.tool({"action": "refer", "request_id": request_id, "generation": generation,
+                        "reason": "outside the delegated scope"})
+    assert result["status"] == "referred", result
+    assert host.wait(lambda: host.adapter._approval_prompts_by_event)
+    event_id, prompt = next(iter(host.adapter._approval_prompts_by_event.items()))
+    assert request_id == ask["request_id"] == prompt.request_id
+    assert prompt.session_key == unit["route"]
+    assert "rm -rf /tmp/scratch" in host.sent[0][1]
+    assert "outside the delegated scope" in host.sent[0][1]
+    assert unit["choices"] == [], "refer only presents the pending broker request"
 
 
 def test_human_deny_carries_the_reason(make_host):

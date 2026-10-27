@@ -16,15 +16,17 @@ plugins:
       settings:
         mode: human                    # human (default, also for any other value) | coordinator
 ```
-- `human`: the host posts a request card to the originating chat (`ctx.post_message`, bound to the session the unit was
-  dispatched from; no model turn involved). The human answers `/bg-approve <request id>` or `/bg-deny <request id> [reason]`,
-  also while the parent turn is still running (`busy_safe` command). If the card cannot be delivered (adapter refusal, no live
-  gateway, unknown conversation) the child is denied at once and nothing stays pending. `delegation_review` refuses.
+- `human`: the host presents the exact pending request in the originating chat (`ctx.present_approval`, bound to the session
+  the unit was dispatched from; no model turn involved). Surfaces with native approval prompts (Matrix reactions, buttons) show
+  their own card offering only approve-once / deny for that request id; others get the typed-text card. The human can also
+  answer `/bg-approve <request id>` or `/bg-deny <request id> [reason]`, also while the parent turn is still running
+  (`busy_safe` command). If the card cannot be delivered (adapter refusal, failed native send, no live gateway, unknown
+  conversation) the child is denied at once and nothing stays pending; a native send is never retried as text. `delegation_review` refuses.
   Needs no `allow_gateway_injection`.
 - `coordinator`: the originating session's model is woken with the exact request id, `generation` and the child's request as one
   escaped, size-bounded data block, and may `delegation_review(action=approve|deny|refer, request_id, generation)`.
-  `approve` = this one operation, and is refused when the operation was too long to show in full. `refer` posts the same card
-  to the human through the host; it is only reported `referred` once that was delivered (otherwise `refer_failed`, still
+  `approve` = this one operation, and is refused when the operation was too long to show in full. `refer` presents the same request
+  to the human through the host (native card where supported); it is only reported `referred` once that was delivered (otherwise `refer_failed`, still
   pending, nothing granted). The human resolves that exact request.
 - Who may call the tool is decided from host-bound data only: the bound session key, the `session_id` the agent loop passes to the
   ordinary dispatcher, the unit's approval route and the delegated-child marker. A delegated child (route bound or delegated-child
@@ -39,7 +41,7 @@ plugins:
 ## Needs from core (separate patch, `0002-core-background-delegation-route-hooks.patch`)
 `background_delegation_start/_end` hooks + the `approval_context` route variable honoured by the terminal guard and the
 native-runtime resolver; `register_command(..., busy_safe=True)` (mid-turn plugin command dispatch); the route's human-wait
-accounted to the session key. On a core without the hooks the plugin logs one warning and does nothing.
+accounted to the session key; `PluginContext.present_approval` (native card for an already-pending request). On a core without the hooks the plugin logs one warning and does nothing.
 
 ## Run tests
 ```
