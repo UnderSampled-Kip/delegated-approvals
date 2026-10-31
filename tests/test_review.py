@@ -16,7 +16,7 @@ import pytest
 
 import delegation_approval_review as dar
 from delegation_approval_review.review import Reviewer
-from agent.transports import codex_permission_approval as cpa
+from agent.transports import native_approval as cpa
 from core_codex_session_fakes import FakeClient, make_session
 from tools import approval, approval_context
 from tools import async_delegation as ad

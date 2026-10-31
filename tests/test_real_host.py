@@ -28,7 +28,7 @@ import pytest
 import hermes_cli.plugins as hp
 import model_tools
 from agent.delegation_context import delegated_child_context
-from agent.transports import codex_permission_approval as cpa
+from agent.transports import native_approval as cpa
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType

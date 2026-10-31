@@ -29,18 +29,19 @@ def _load_package():
 _load_package()
 
 
-def _load_core_fakes():
-    """The core's Codex-session test doubles (FakeClient, make_session), loaded by path: ``tests`` here is this plugin's."""
+def _load_codex_fakes():
+    """The Codex plugin's session test doubles (FakeClient, make_session), loaded by path: ``tests`` here is this plugin's."""
     name = "core_codex_session_fakes"
     if name not in sys.modules:
-        path = CORE / "tests" / "agent" / "transports" / "test_codex_app_server_session.py"
-        spec = importlib.util.spec_from_file_location(name, path)
+        tests = Path(os.environ.get("HERMES_CODEX_RUNTIME", CORE.parent / "codex-runtime")) / "tests"
+        sys.path.insert(0, str(tests))
+        spec = importlib.util.spec_from_file_location(name, tests / "test_codex_app_server_session.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
 
 
-_load_core_fakes()
+_load_codex_fakes()
 
 
 @pytest.fixture(autouse=True)
