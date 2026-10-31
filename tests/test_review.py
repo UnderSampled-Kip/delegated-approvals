@@ -35,7 +35,8 @@ class Rig:
         table = {"background_delegation_start": self.rev.on_start, "background_delegation_end": self.rev.on_end}
         monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **kw: [table[name](**kw)] if name in table else [])
 
-    def _inject(self, text, session_key=None):
+    def _inject(self, text, session_key=None, external=False):
+        self.external = external
         self.wakes.append((session_key, text))
         return self.inject_ok
 
@@ -381,3 +382,85 @@ def test_register_adds_only_the_two_hooks_one_tool_and_the_two_human_commands(mo
     assert seen == {"hooks": ["background_delegation_start", "background_delegation_end"],
                     "tools": ["delegation_review"], "commands": ["bg-approve", "bg-deny"], "unload": [seen["unload"][0]]}
     assert len(seen["unload"]) == 1
+
+
+# ── on the worker stack: send, a parked child, workers of workers ─────────────────────────────────────────────────────
+def test_a_coordinator_ask_is_offered_to_the_running_turn_before_it_waits_for_a_new_one(rig):
+    launch(rig, mode="coordinator")
+    rig.ask()
+    assert rig.external is True and rig.wakes
+
+
+def test_a_human_ask_involves_no_model_at_all(rig):
+    launch(rig)
+    rig.ask()
+    assert not rig.wakes and rig.cards
+
+
+def dispatch_worker(runner):
+    return ad.dispatch_async_delegation_batch(
+        goals=["fetch the page"], context=None, toolsets=None, role="leaf", model="m", session_key=KEY,
+        parent_session_id=ORIGIN.session_id, runner=runner, max_async_children=3, worker_ids=["w-1"])["delegation_id"]
+
+
+class _ParkedWorker:
+    """A final parked this worker's child: its native work still runs, under the scope of the turn that launched it."""
+
+    def __init__(self, monkeypatch):
+        from agent.transports.native_host_scope import capture_host_scope
+        from tools import delegate_worker
+        self.child, self.delegate_worker = SimpleNamespace(_subagent_id="w-1", _delegate_worker_id="w-1"), delegate_worker
+        self.capture, self.scope = capture_host_scope, {}
+        monkeypatch.setitem(delegate_worker._parked, "w-1", SimpleNamespace(child=self.child))
+
+    def runner(self):
+        from tools.delegate_mail import WorkerLease
+        self.scope.update(turn=self.capture(cpa.resolve_approval_callback(), None), lease=WorkerLease(self.child))
+        return {"status": "completed", "summary": "final, work still running"}
+
+    def ask(self, results):
+        from agent.transports.native_host_scope import ask_as_scope, work_owner
+        self.scope["turn"].settled = True
+        owner = work_owner(self.scope["turn"], self.scope["lease"])
+        thread = threading.Thread(target=lambda: results.append(ask_as_scope(owner, "python3 late.py", "after the final")))
+        thread.start()
+        return thread
+
+    def close(self):
+        del self.delegate_worker._parked["w-1"]
+        self.child._delegate_closed = True
+        self.delegate_worker.child_closed(self.child)
+
+
+@pytest.mark.parametrize("action,choice", [("approve", "once"), ("deny", "deny")])
+def test_an_ask_after_a_final_is_answered_while_the_worker_stays_parked(rig, monkeypatch, action, choice):
+    rig.mode, worker, results = "coordinator", _ParkedWorker(monkeypatch), []
+    dispatch_worker(worker.runner)
+    assert rig.wait(lambda: not ad.active_count()) and worker.scope
+    thread = worker.ask(results)
+    (ask,) = rig.ask()
+    assert rig.review(action, ask)["status"] == "resolved"
+    thread.join(10)
+    assert results == [choice]
+    worker.close()
+
+
+def test_the_route_ends_with_the_parked_child_and_a_waiting_ask_ends_closed(rig, monkeypatch):
+    rig.mode, worker, results = "coordinator", _ParkedWorker(monkeypatch), []
+    dispatch_worker(worker.runner)
+    assert rig.wait(lambda: not ad.active_count())
+    thread = worker.ask(results)
+    rig.ask()
+    worker.close()
+    thread.join(10)
+    assert results == ["unavailable"] and rig.rev._pending(KEY) == [] and not rig.rev._routes
+
+
+def test_a_workers_own_worker_is_reviewed_by_the_conversation_at_the_top(rig, monkeypatch):
+    """The stack lifted the depth rule: the unit's parent is then a worker, which can never review, so the ask is the
+    root conversation's. The chat's human answers it either way."""
+    from tools import delegate_worker
+    monkeypatch.setattr(delegate_worker, "root_session", lambda session: ORIGIN.session_id)
+    launch(rig, mode="coordinator", parent="sess-a-worker")
+    (ask,) = rig.ask()
+    assert rig.review("approve", ask)["status"] == "resolved"

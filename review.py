@@ -13,14 +13,17 @@ to the session the unit was dispatched from: the native approve-once/deny card w
 card) and only the human answers, by that card or ``/bg-approve <id>`` / ``/bg-deny <id>``. No model is involved; if
 the card cannot be delivered the child is denied at once.
 
-``coordinator`` - the originating session's model is woken with the request and may ``approve`` (this one operation),
-``deny``, or ``refer`` it. ``refer`` presents the same request to the human, and fails (reported, nothing granted) if that
+``coordinator`` - the request reaches the originating session's model, in its running turn if one can take it, else as
+a new turn, and it may ``approve`` (this one operation), ``deny``, or ``refer`` it. ``refer`` presents the same request to the human, and fails (reported, nothing granted) if that
 cannot be delivered. The human can always answer exactly the same request.
 
 Who may use the tool is decided from what the host binds, never from tool arguments: the session key bound for the
 turn, the ``session_id`` the agent loop passes to the dispatcher, and the approval route / delegated-child markers. A
-request is reviewable only by the conversation that dispatched the unit (same chat, same conversation lineage) and
-never by a delegated child.
+request is reviewable only by the conversation at the top of the workers that dispatched the unit (same chat, same
+conversation lineage) and never by a delegated child.
+
+The route lasts as long as the work that asks through it: the host ends a unit whose child a final parked only when that
+child closes.
 """
 from __future__ import annotations
 
@@ -96,7 +99,7 @@ def _fenced(text: str) -> str:
 class Reviewer:
     def __init__(self, *, get_mode: Callable[[], str], inject: Callable[..., bool], present: Present):
         self._get_mode = get_mode
-        self._inject = inject  # PluginContext.inject_message: wakes the coordinator model (coordinator mode only)
+        self._inject = inject  # PluginContext.inject_message: reaches the coordinator model (coordinator mode only)
         self._present = present  # puts text in front of the human in the origin chat (host-delivered, no model)
         self._lock = threading.Lock()
         self._routes: dict[str, _Route] = {}
@@ -114,10 +117,11 @@ class Reviewer:
         """On the unit's worker thread: give the unit its own route. A no-op where nobody can answer (CLI, cron, -q)."""
         from tools.approval import register_gateway_notify
         from tools.approval_context import _is_gateway_approval_context, bind_approval_route
+        from tools.delegate_worker import root_session
         if self._closed or not (delegation_id and session_key and _is_gateway_approval_context()):
             return
         route = _Route(f"{session_key}{ROUTE_SEP}{delegation_id}", delegation_id, session_key,
-                       str(parent_session_id or ""), next(self._generations), str(goal or ""))
+                       root_session(str(parent_session_id or "")), next(self._generations), str(goal or ""))
         with self._lock:
             self._routes[route.route] = route
         register_gateway_notify(route.route, lambda data: self._on_ask(route, data))
@@ -165,14 +169,15 @@ class Reviewer:
             raise RuntimeError(error)
 
     def _deliver(self, ask: _Ask) -> "tuple[bool, str]":
-        """Human mode: the host posts the card. Coordinator mode: the model is woken (a scheduled wake is not a delivered
-        one: if it never runs, the ask waits out the approval timeout and is denied)."""
+        """Human mode: the host posts the card. Coordinator mode: the running turn takes the notice, else a durable turn
+        is queued, because a coordinator can be mid-turn for longer than the ask may wait. ``True`` from the host means
+        scheduled, not read: if it never runs, the ask waits out the approval timeout and is denied."""
         try:
             if ask.mode == "human":
                 return self._present(self._card(ask), ask, "")
-            if self._inject(self._ask_notice(ask), session_key=ask.session_key):
+            if self._inject(self._ask_notice(ask), session_key=ask.session_key, external=True):
                 return True, ""
-            return False, "could not wake the originating session (is allow_gateway_injection enabled?)"
+            return False, "could not reach the originating session (is allow_gateway_injection enabled?)"
         except Exception as exc:  # health: allow BLE001 -- the host boundary: any failure must fail the ask closed
             logger.warning("delegation-approval-review: delivery failed for %s", ask.request_id, exc_info=True)
             return False, f"delivery failed: {type(exc).__name__}: {exc}"
