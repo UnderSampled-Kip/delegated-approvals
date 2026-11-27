@@ -363,7 +363,13 @@ def _lineage_tip(session_id: str) -> str:
     """The live end of a session's compression lineage, read from the host's already-open session stores (never
     opening one); unchanged when none knows it, so a mismatch stays a mismatch."""
     try:
-        from hermes_state_registry import borrow_live_shared_session_dbs
+        try:
+            from hermes_state_registry import borrow_live_shared_session_dbs
+        except ImportError:  # v0.23.4+: the storage interface; a read-only handle on this profile's store
+            from persistence_assembly import open_persistence_reader, profile_scope
+            with open_persistence_reader(profile_scope().profile_dir) as store:
+                tip = store.lineage.resolve_resume_target(session_id)
+            return str(tip) if tip else session_id
         with borrow_live_shared_session_dbs() as dbs:
             for db in dbs:
                 tip = db.resolve_resume_session_id(session_id)
