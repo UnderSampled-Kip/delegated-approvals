@@ -1,69 +1,130 @@
-# delegation-approval-review (development plugin, not installed)
+# Delegated Approvals
 
-Keeps a **background** `delegate_task` child's permission asks (Codex/native-runtime exec, patch and sandbox-permission
-asks, and the Hermes terminal guard) answerable after the parent turn returns, and lets the operator choose who answers.
-Stock `delegate_task` stays the executor; Advanced Delegation's `model_map` stays the router. No agent_link links, rooms,
-profiles, subscriptions, polling or notifier of its own: the queue, waiter, timeout and exact-`request_id` resolution are
-the host's `tools.approval` broker.
+A Hermes Agent plugin that keeps a **background** `delegate_task` child's permission asks answerable after the parent
+turn has returned. The operator chooses who answers them: the human (the default) or the coordinating agent that
+dispatched the child.
 
-## Setting (`plugins.entries.delegation-approval-review`)
+The installed plugin ID is `delegation-approval-review`. It provides the tool `delegation_review` and the commands
+`/bg-approve` and `/bg-deny`.
+
+## Why the authority is delegated
+A parent turn registers its approval notifier on the session key and drops it when the turn ends. A background child
+that outlives the turn then has nobody to ask, so its ask can only time out. This plugin gives each background unit its
+own approval route for as long as its work lasts, and puts the ask in front of whoever the operator chose.
+
+The operator, not the child, decides who may answer, and the authority handed over is deliberately narrow:
+- **`human` (default):** only the human answers. No model is involved.
+- **`coordinator`:** the operator delegates the decision to the agent that dispatched the work. It knows the task the
+  user gave it, so it can judge an ask in that context. It can:
+  - `approve` exactly one operation;
+  - `deny` it;
+  - `refer` it to the human.
+- **What nobody gains:**
+  - The coordinator cannot widen an approval: a wider scope on the route still grants one operation.
+  - The coordinator cannot approve an operation it was not shown in full.
+  - The coordinator can never review its own asks.
+  - A delegated child, at any depth, can never review anything.
+  - Nothing is approved automatically.
+  - Silence, a timeout, `/stop`, an undeliverable ask or an unloaded plugin all end as a denial.
+  - The plugin adds no permissions or grants of its own. The queue, waiter, timeout and exact-`request_id` resolution
+    are the host's own approval broker (`tools.approval`).
+
+## Requires the UnderSampled-Kip Hermes fork
+This plugin needs host APIs that upstream Hermes Agent does not have yet. Use the fork's `main`:
+<https://github.com/UnderSampled-Kip/hermes-agent> (tested at `2b6d65a8f73dce6e71bb0468f4dc0eb2059a30bc`). It provides:
+- the `background_delegation_start` / `background_delegation_end` hooks, with `_end` held for a parked child;
+- the `approval_context` route variable, honoured by the terminal guard and the native-runtime resolver;
+- `register_command(..., busy_safe=True)`, so commands work while a turn is running;
+- `PluginContext.present_approval`, the native card for an already-pending request;
+- `inject_message(external=True)`;
+- `tools.delegate_worker.root_session`;
+- the storage interface, used read-only to follow a conversation across context compression.
+
+On a core without these hooks the plugin logs one warning and does nothing.
+
+## Install
+```bash
+hermes plugins install --enable https://github.com/UnderSampled-Kip/delegated-approvals.git
+```
+- This is an unpinned install that follows this repository's `main`.
+- Add `-p <profile>` for another profile.
+- The repository name differs from the plugin ID: the native installer installs it as
+  `plugins/delegation-approval-review`, and its configuration uses that ID.
+
+## Configuration (`plugins.entries.delegation-approval-review`)
 ```yaml
 plugins:
   enabled: [delegation-approval-review]
   entries:
     delegation-approval-review:
-      allow_gateway_injection: true   # coordinator mode only: reaches the originating session's model
+      allow_gateway_injection: true   # coordinator mode only: lets the plugin reach the originating session's model
       settings:
         mode: human                    # human (default, also for any other value) | coordinator
 ```
-- `human`: the host presents the exact pending request in the originating chat (`ctx.present_approval`, bound to the session
-  the unit was dispatched from; no model turn involved). Surfaces with native approval prompts (Matrix reactions, buttons) show
-  their own card offering only approve-once / deny for that request id; others get the typed-text card. The human can also
-  answer `/bg-approve <request id>` or `/bg-deny <request id> [reason]`, also while the parent turn is still running
-  (`busy_safe` command). If the card cannot be delivered (adapter refusal, failed native send, no live gateway, unknown
-  conversation) the child is denied at once and nothing stays pending; a native send is never retried as text. `delegation_review` refuses.
-  Needs no `allow_gateway_injection`.
-- `coordinator`: the originating session's model gets the exact request id, `generation` and the child's request as one
-  escaped, size-bounded data block, and may `delegation_review(action=approve|deny|refer, request_id, generation)`. A running turn
-  takes it as non-user text (`inject_message(external=True)`, which is `send(external=True)` past the gateway's own checks), so a
-  coordinator in a long turn can answer in time. With no running turn it is a turn in the session's durable FIFO, as before.
-  `approve` = this one operation, and is refused when the operation was too long to show in full. `refer` presents the same request
-  to the human through the host (native card where supported); it is only reported `referred` once that was delivered (otherwise `refer_failed`, still
-  pending, nothing granted). The human resolves that exact request.
-- A worker's own background worker is reviewed by the conversation at the top of that line, the same chat's human or coordinator:
-  a worker never reviews.
-- An ask after a final (a parked worker's native background work) goes the same way: the route lasts until the worker's child
-  closes, and a waiter still open then ends fail-closed.
-- Who may call the tool is decided from host-bound data only: the bound session key, the `session_id` the agent loop passes to the
-  ordinary dispatcher, the unit's approval route and the delegated-child marker. A delegated child (route bound or delegated-child
-  context) can never review. Foreign chat / other conversation (incl. the same chat after `/new`) / wrong generation / expired /
-  already-answered requests are rejected without effect. Compression rotation is followed through already-open session stores.
-- The coordinator's own requests never use this route (they ride the turn's stock notifier to the human).
-- Unload / disable / reload (`ctx.on_unload`) revokes every route this instance owns: waiters end fail-closed, later asks are not
-  delivered, nothing can be decided afterwards.
-- Human replies name the request id (full or unique >=8-char prefix). A bare reply answers only when exactly one is pending;
-  with several it lists them and answers none. Stock `/approve` (FIFO on the session key) is untouched.
 
-## Needs from core (the worker stack: lands together with it)
-`background_delegation_start/_end` hooks, with `_end` held for a parked child, + the `approval_context` route variable honoured by
-the terminal guard and the native-runtime resolver; `register_command(..., busy_safe=True)` (mid-turn plugin command dispatch);
-the route's human-wait accounted to the session key; `PluginContext.present_approval` (native card for an already-pending request);
-`inject_message(external=True)` and `tools.delegate_worker.root_session`. On a core without the hooks the plugin logs one warning
-and does nothing.
+## Usage
+### `human` mode
+- The host presents the exact pending request in the originating chat (`ctx.present_approval`, bound to the session the
+  unit was dispatched from). No model turn is involved.
+- Surfaces with native approval prompts (Matrix reactions, buttons) show their own card. It offers only approve-once or
+  deny for that request id. Other surfaces get a typed-text card.
+- The human answers with `/bg-approve <request id>` or `/bg-deny <request id> [reason]`. These also work while the
+  parent turn is still running.
+- If the card cannot be delivered, the child is denied at once and nothing stays pending. A failed native send is never
+  retried as text.
+- In this mode `delegation_review` refuses. `allow_gateway_injection` is not needed.
 
-## Run tests
+### `coordinator` mode
+- The originating session's model gets the exact request id, its `generation`, and the child's request as one escaped,
+  size-bounded data block.
+- It answers with `delegation_review(action="approve"|"deny"|"refer", request_id=..., generation=...)`.
+  `action="list"` shows the conversation's pending requests.
+- A running turn takes the notice as non-user text (`inject_message(external=True)`), so a coordinator in a long turn
+  can answer in time. With no running turn, it becomes a turn in the session's durable queue.
+- `approve` allows this one operation, and is refused when the operation was too long to show in full.
+- `refer` presents the same request to the human through the host, as a native card where supported.
+  - It is reported `referred` only once that card was delivered.
+  - Otherwise it is reported `refer_failed`; the request stays pending and nothing is granted.
+  - The human resolves that exact request.
+
+### In both modes
+- **Nested workers:** a worker's own background worker is reviewed by the conversation at the top of that line, by the
+  same chat's human or coordinator. A worker never reviews.
+- **Asks after a final:** an ask from a parked worker's native background work goes the same way. The route lasts
+  until the worker's child closes; a waiter still open then ends as a denial.
+- **Who may call the tool** is decided from host-bound data only, never from tool arguments: the bound session key, the
+  `session_id` the agent loop passes to the ordinary dispatcher, the unit's approval route, and the delegated-child
+  marker. These are rejected without effect:
+  - another chat, or another conversation (including the same chat after `/new`);
+  - a wrong `generation`;
+  - an expired or already-answered request.
+- **Compression:** a conversation compressed into a new session keeps its asks. Ownership follows the compression
+  lineage through a read-only handle on the profile's store.
+- **The coordinator's own asks** never use this route. They go to the human through the turn's normal notifier.
+- **Unload, disable or reload** revokes every route this instance owns. Waiters end as denials, later asks are not
+  delivered, and nothing can be decided afterwards.
+- **Human replies** name the request id, in full or as a unique prefix of at least 8 characters. A bare reply answers
+  only when exactly one request is pending; with several, it lists them and answers none.
+- The stock `/approve` is untouched.
+
+## Tests
+From this checkout, with a Hermes interpreter, a fork core checkout, and a
+[codex-runtime](https://github.com/UnderSampled-Kip/codex-runtime) checkout (the tests use its session test doubles):
+```bash
+HERMES_CORE_WORKTREE=<hermes-agent checkout> HERMES_CODEX_RUNTIME=<codex-runtime checkout> \
+  <hermes venv>/bin/python -m pytest -c tests/pytest.ini --rootdir=. tests
 ```
-cd delegation-approval-review
-HERMES_CORE_WORKTREE=<core clone> HERMES_CODEX_RUNTIME=<codex-runtime clone> \
-  <hermes .venv>/bin/python -m pytest -c tests/pytest.ini tests
-```
+- Without the variables, both checkouts are expected next to this one, as `../hermes-agent` and `../codex-runtime`.
+- `tests/test_real_host.py` runs against a real `PluginManager`, the ordinary tool dispatcher,
+  `ctx.post_message` -> an adapter `send` (a capturing adapter), and `manager.unload`.
+- There are no live Matrix or Telegram runs, no real Codex process and no live gateway scheduler.
 
 ## Limits
-- Coordinator mode reaches the model with `ctx.inject_message`: success means *scheduled*, not delivered or acted on. If it never
-  runs the ask waits out `approvals.timeout` and is denied. (Human mode and referrals are host-delivered and checked.)
-- `external=True` joins a running turn only on the gateway keyed path. A TUI- or CLI-hosted session still gets a queued turn.
-- Child text is escaped and bounded in the model notice and shown as data on the card; that reduces, not removes, persuasion
-  risk. No authority comes from it. It is not a security boundary.
-- Process-local, like background delegation itself: a gateway restart drops pending asks (they are denied).
-- Run against a real `PluginManager`, the ordinary tool dispatcher, `ctx.post_message` -> adapter `send` (a capturing adapter), and
-  `manager.unload` (tests/test_real_host.py). No live Matrix/Telegram, no real Codex process, no live gateway scheduler.
+- Coordinator mode reaches the model with `ctx.inject_message`, where success means *scheduled*, not delivered or acted
+  on. If it never runs, the ask waits out `approvals.timeout` and is denied. Human mode and referrals are
+  host-delivered and checked.
+- `external=True` joins a running turn only on the gateway keyed path. A TUI- or CLI-hosted session still gets a queued
+  turn.
+- Child text is escaped and bounded in the model notice and shown as data on the card. That reduces persuasion risk
+  without removing it, and it is not a security boundary. No authority comes from child text.
+- State is process-local, like background delegation itself: a gateway restart drops pending asks, and they are denied.

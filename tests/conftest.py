@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CORE = Path(os.environ.get("HERMES_CORE_WORKTREE", "../hermes-agent"))
+CORE = Path(os.environ.get("HERMES_CORE_WORKTREE", ROOT.parent / "hermes-agent"))
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 

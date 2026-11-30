@@ -1,13 +1,13 @@
 name: delegation-approval-review
-label: Delegation Approval Review
+label: Delegated Approvals
 kind: standalone
 version: 0.1.0
-author: Kip (local development plugin; see README.md)
+author: Kip
 description: >
   Keeps a background delegate_task child's permission asks answerable after the parent turn returns, and lets the
   operator choose who answers them: the human (default) or the coordinating agent, which may approve once, deny, or
   refer the ask to the human. The coordinator never reviews its own asks. No effect on foreground delegation or on any
-  other approval prompt. Needs the worker-stack core: the hooks, the approval route and inject_message(external=True).
+  other approval prompt. Requires the UnderSampled-Kip/hermes-agent fork core (see README.md).
 requires_hermes: ">=0.22.3"
 provides_tools:
   - delegation_review

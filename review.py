@@ -1,4 +1,4 @@
-"""Selectable review of a background ``delegate_task`` child's approval asks.
+"""Delegated Approvals: selectable review of a background ``delegate_task`` child's approval asks.
 
 A parent turn registers its gateway notifier on the session key and drops it when the turn ends, so a background child
 that outlives the turn has nothing to ask. This plugin gives each background unit its own route (bound on the unit's
