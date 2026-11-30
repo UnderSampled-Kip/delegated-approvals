@@ -108,11 +108,11 @@ def child(client, ready, results, *, command="python3 fetch.py", seen=None):
     """What await_child does for a Codex child: the ask runs on a pool worker holding the subagent placeholder, in a copy of
     the dispatching context, after the parent turn is over."""
     from tools.daemon_pool import DaemonThreadPoolExecutor
-    from tools.delegate_tool import _get_subagent_approval_callback, _set_subagent_approval_cb
+    from tools.delegate_tool_child_run import _get_subagent_approval_callback, set_approval_callback
 
     def run():
         ready.wait(10)
-        pool = DaemonThreadPoolExecutor(max_workers=1, initializer=_set_subagent_approval_cb,
+        pool = DaemonThreadPoolExecutor(max_workers=1, initializer=set_approval_callback,
                                         initargs=(_get_subagent_approval_callback(),))
 
         def ask():
@@ -218,11 +218,11 @@ def test_the_requesting_child_cannot_review_its_own_request(rig):
     """The child's tool call runs in its unit's context (route bound by the start hook): it is never the coordinator,
     whatever session key or conversation it claims."""
     from tools.daemon_pool import DaemonThreadPoolExecutor
-    from tools.delegate_tool import _get_subagent_approval_callback, _set_subagent_approval_cb
+    from tools.delegate_tool_child_run import _get_subagent_approval_callback, set_approval_callback
     rig.mode, seen, client = "coordinator", {}, FakeClient()
 
     def runner():
-        pool = DaemonThreadPoolExecutor(max_workers=1, initializer=_set_subagent_approval_cb,
+        pool = DaemonThreadPoolExecutor(max_workers=1, initializer=set_approval_callback,
                                         initargs=(_get_subagent_approval_callback(),))
 
         def ask():
