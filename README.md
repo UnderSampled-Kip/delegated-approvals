@@ -4,8 +4,8 @@ A Hermes Agent plugin that keeps a **background** `delegate_task` child's permis
 turn has returned. The operator chooses who answers them: the human (the default) or the coordinating agent that
 dispatched the child.
 
-The installed plugin ID is `delegation-approval-review`. It provides the tool `delegation_review` and the commands
-`/bg-approve` and `/bg-deny`.
+The plugin ID is `delegated-approvals`. It provides the tool `delegation_review` and the commands `/bg-approve` and
+`/bg-deny`. Earlier copies used the ID `delegation-approval-review`; see [Migrating](#migrating-from-delegation-approval-review).
 
 ## Why the authority is delegated
 A parent turn registers its approval notifier on the session key and drops it when the turn ends. A background child
@@ -48,15 +48,14 @@ hermes plugins install --enable https://github.com/UnderSampled-Kip/delegated-ap
 ```
 - This is an unpinned install that follows this repository's `main`.
 - Add `-p <profile>` for another profile.
-- The repository name differs from the plugin ID: the native installer installs it as
-  `plugins/delegation-approval-review`, and its configuration uses that ID.
+- It installs as `plugins/delegated-approvals`, and its configuration uses that ID.
 
-## Configuration (`plugins.entries.delegation-approval-review`)
+## Configuration (`plugins.entries.delegated-approvals`)
 ```yaml
 plugins:
-  enabled: [delegation-approval-review]
+  enabled: [delegated-approvals]
   entries:
-    delegation-approval-review:
+    delegated-approvals:
       allow_gateway_injection: true   # coordinator mode only: lets the plugin reach the originating session's model
       settings:
         mode: human                    # human (default, also for any other value) | coordinator
@@ -106,6 +105,29 @@ plugins:
 - **Human replies** name the request id, in full or as a unique prefix of at least 8 characters. A bare reply answers
   only when exactly one request is pending; with several, it lists them and answers none.
 - The stock `/approve` is untouched.
+
+## Migrating from `delegation-approval-review`
+Copies installed under the old ID do not migrate by themselves, and nothing is carried over for you:
+- **No automatic update:** `hermes plugins update` and the gateway's auto-update refuse a change of installed name
+  ("The updated plugin changed its installed name; reinstall it explicitly"). The old copy keeps running at its last
+  commit.
+- **Never install alongside:** do not install `delegated-approvals` next to the old copy. Both would load, and both
+  would register `delegation_review`, the background-delegation hooks and `/bg-approve` / `/bg-deny`.
+- **Settings are deleted:** `hermes plugins remove` deletes the old ID's `plugins.entries` settings, so read them
+  first.
+
+Once per profile (add `-p <profile>`), preferably with the gateway stopped. Pending background asks are process-local
+and are denied on a restart anyway.
+```bash
+hermes config get plugins.entries.delegation-approval-review.settings.mode
+hermes config get plugins.entries.delegation-approval-review.allow_gateway_injection
+hermes plugins remove delegation-approval-review
+hermes plugins install --enable https://github.com/UnderSampled-Kip/delegated-approvals.git
+hermes config set plugins.entries.delegated-approvals.settings.mode <the mode you read>
+hermes config set plugins.entries.delegated-approvals.allow_gateway_injection true   # only if it was set: coordinator mode
+```
+If you skip the last two commands, the plugin runs in the default `human` mode, without model injection: no
+authority is granted that you did not set again.
 
 ## Tests
 From this checkout, with a Hermes interpreter, a fork core checkout, and a

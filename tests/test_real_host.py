@@ -39,7 +39,7 @@ from hermes_cli.plugin_command_dispatch import invoke_plugin_command
 from tools import approval, approval_context
 from tools import async_delegation as ad
 
-PLUGIN = "delegation-approval-review"
+PLUGIN = "delegated-approvals"
 ROOT = Path(__file__).resolve().parent.parent
 
 

@@ -1,4 +1,4 @@
-name: delegation-approval-review
+name: delegated-approvals
 label: Delegated Approvals
 kind: standalone
 version: 0.1.0

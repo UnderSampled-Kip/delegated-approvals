@@ -1,4 +1,4 @@
-"""``delegation-approval-review``: selectable review of background delegate_task children's permission asks."""
+"""``delegated-approvals``: selectable review of background delegate_task children's permission asks."""
 from __future__ import annotations
 
 import logging
@@ -25,7 +25,7 @@ SCHEMA = {
 def register(ctx) -> None:
     from hermes_cli.plugins import VALID_HOOKS
     if "background_delegation_start" not in VALID_HOOKS:
-        logger.warning("delegation-approval-review: this Hermes core has no background_delegation_start/_end hooks "
+        logger.warning("delegated-approvals: this Hermes core has no background_delegation_start/_end hooks "
                        "(see README.md); the plugin does nothing.")
         return
 

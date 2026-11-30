@@ -179,7 +179,7 @@ class Reviewer:
                 return True, ""
             return False, "could not reach the originating session (is allow_gateway_injection enabled?)"
         except Exception as exc:  # health: allow BLE001 -- the host boundary: any failure must fail the ask closed
-            logger.warning("delegation-approval-review: delivery failed for %s", ask.request_id, exc_info=True)
+            logger.warning("delegated-approvals: delivery failed for %s", ask.request_id, exc_info=True)
             return False, f"delivery failed: {type(exc).__name__}: {exc}"
 
     # -- what people and the model are shown ------------------------------------------------------------------------
@@ -302,7 +302,7 @@ class Reviewer:
         try:
             delivered, error = self._present(self._card(ask, referral_note=note), ask, note)
         except Exception as exc:  # health: allow BLE001 -- the host boundary: report it, never raise into the model loop
-            logger.warning("delegation-approval-review: referral failed for %s", ask.request_id, exc_info=True)
+            logger.warning("delegated-approvals: referral failed for %s", ask.request_id, exc_info=True)
             delivered, error = False, f"{type(exc).__name__}: {exc}"
         if not delivered:
             return _reply("refer_failed", request_id=ask.request_id, pending=True,
@@ -376,5 +376,5 @@ def _lineage_tip(session_id: str) -> str:
                 if tip and tip != session_id:
                     return str(tip)
     except Exception:  # health: allow BLE001 -- lineage is best-effort; without it only an exact id matches
-        logger.debug("delegation-approval-review: session lineage lookup failed", exc_info=True)
+        logger.debug("delegated-approvals: session lineage lookup failed", exc_info=True)
     return session_id
